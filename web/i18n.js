@@ -701,10 +701,12 @@ const EN = Object.assign({
   '✓ 通过': '✓ Passed',
   '✗ 未通过': '✗ Failed',
   '（代码见作答）': '(code shown in the answer)',
-  '（全部来自原文）': '(all taken from the source)',
-  '知识点：': 'Key point:',
-  '题型：': 'Type:',
-  '题目数：': 'Questions:',
+  // 结果页这三行是「标签 + <b>数字」贴在一起排版的：汉字的全角冒号自带空隙，
+  // 半角冒号没有，英文必须在冒号后补一个空格，否则出来是「Questions:3」。
+  '（全部来自原文）': ' (all taken from the source)',
+  '知识点：': 'Key point: ',
+  '题型：': 'Type: ',
+  '题目数：': 'Questions: ',
   '移除': 'remove',
   '文件': 'File',
 
@@ -1083,7 +1085,7 @@ const EN_PATTERNS = [
   // 质检结果那半句是拼在冒号后面的，整节点查不到词典，这里补一次
   [/^质检：(.+)$/, (m) => `Quality check: ${t(m[1])}`],
   [/^（用这 (\d+) 份资料）$/, (m) => ` (using ${plThis(m[1], 'file', 'files')})`],
-  [/^（真题原文 ([\d,]+) · 笔记生成 (\d+)）$/, '(source papers $1 · new questions $2)'],
+  [/^（真题原文 ([\d,]+) · 笔记生成 (\d+)）$/, ' (source papers $1 · new questions $2)'],
   [/^已建好「(.+?)」$/, 'Created "$1"'],
   [/^备考规划考点「(.+?)」$/, (m) => `Exam Plan topic "${m[1]}"`],
   [/^考点「(.+?)」$/, 'Topic "$1"'],
