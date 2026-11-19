@@ -207,6 +207,7 @@ function readStored(key) {
 function saveJSON(key, val) {
   try {
     localStorage.setItem(key, JSON.stringify(val));
+    cloudDirtyFor(key);
     return true;
   } catch {
     const now = Date.now();
@@ -221,10 +222,47 @@ function saveJSON(key, val) {
 function saveJSONQuiet(key, val) {
   try {
     localStorage.setItem(key, JSON.stringify(val));
+    cloudDirtyFor(key);
     return true;
   } catch {
     return false;
   }
+}
+
+/* ===== 云端同步的挂钩（实现见 sync.js） =====
+ * 这一层全部带 typeof 守卫：sync.js 是可以整体缺席的（老缓存里的 index.html、
+ * 只想跑纯本地的测试页），缺席时站内数据照旧只在本地走，不该抛异常。
+ * 反过来说，同步引擎唯一感知「本地数据变了」的入口就是这里，所以每个落盘成功点都要挂一次。 */
+function cloudDirtyFor(key) {
+  if (typeof markCloudDirty === 'function') markCloudDirty(key);
+}
+
+function cloudTombstoneFor(kind, id) {
+  if (typeof cloudTombstone === 'function') cloudTombstone(kind, id);
+}
+
+function cloudTombstoneManyFor(kind, ids) {
+  if (typeof cloudTombstoneMany === 'function') cloudTombstoneMany(kind, ids);
+}
+
+function cloudRecordsCleared() {
+  if (typeof cloudMarkRecordsCleared === 'function') cloudMarkRecordsCleared();
+}
+
+/** 恢复初始状态：本机这一片清空要连同墓碑一起上云，否则下一轮合并会把它们又接回来。 */
+function cloudEverythingDeleted() {
+  if (typeof cloudTombstoneEverything === 'function') cloudTombstoneEverything();
+}
+
+/** 删除类操作要先问一句「会不会传出去」，文案得跟着变。 */
+function cloudOn() {
+  return typeof cloudEnabled === 'function' && cloudEnabled();
+}
+
+/** 同步设置页的整块内容；sync.js 缺席时这一节直接不渲染，数据管理那几行不受影响。 */
+function cloudSectionHtml() {
+  if (typeof cloudSettingsHtml !== 'function') return '';
+  return cloudSettingsHtml();
 }
 
 function sanitizeQuality(raw) {
@@ -2029,6 +2067,8 @@ async function saveMaterialRecord(meta, blob) {
     tx.onerror = () => reject(tx.error || new Error('资料没有写入成功'));
     tx.onabort = () => reject(tx.error || new Error('资料没有写入成功'));
   });
+  // 资料不在 localStorage 里，走不到 saveJSON 那道钩子，只能在真正写成的这里报一次
+  cloudDirtyFor('materials');
   return record;
 }
 
@@ -2047,6 +2087,7 @@ async function moveMaterialMeta(materialId, subjectId) {
       tx.onabort = () => reject(tx.error || new Error('资料换练习科目失败'));
     });
     meta.subjectId = subjectId;
+    cloudDirtyFor('materials');
     return true;
   } catch (e) {
     console.warn('[StarQuiz] 资料换练习科目失败', e);
@@ -3751,6 +3792,9 @@ function deleteSubject(id) {
     }
     customSets = nextSets;
     userSubjects = nextSubjects;
+    // 练习科目和它名下的资料一起消失：两边都要留墓碑，不然别的设备会把它们再并回来
+    cloudTombstoneFor('subjects', id);
+    cloudTombstoneManyFor('materials', mats.map((m) => m.id));
     materials = materials.filter((m) => m.subjectId !== id);
     if (failed) toast(`${failed} 份资料未能从资料库删除，刷新后可能仍会显示`, 'info', 5000);
     toast('练习科目已删除', 'success');
@@ -4075,6 +4119,7 @@ function deleteMaterial(id) {
       toast('删除失败：资料库读取异常，请刷新后重试', 'error', 5000);
       return;
     }
+    cloudTombstoneFor('materials', id);
     materials = materials.filter((x) => x.id !== id);
     toast('资料已删除', 'success');
     render();
@@ -4213,6 +4258,7 @@ function deleteSet(id) {
       return;
     }
     customSets = next;
+    cloudTombstoneFor('sets', id);
     delete wrongBank.bySet[id];
     if (!saveJSON(STORAGE.wrong, wrongBank)) toast('错题本清理未能写入，下次打开可能恢复', 'info', 4000);
     if (resume.exam && resume.exam.setId === id) clearSession('exam');
@@ -5921,6 +5967,8 @@ function renderSettings() {
       </div>
     </div>
 
+    ${cloudSectionHtml()}
+
     <div class="settings-section">
       <h3>备考规划</h3>
       <div class="settings-row">
@@ -6136,18 +6184,24 @@ async function importBackupFileCore(file) {
 }
 
 function clearRecords() {
-  confirmModal('清空记录', '将清除所有练习历史和错题本，练习集不受影响。确定继续吗？', '清空', () => {
+  // 开着同步时这句话必须说：清空是会传到别的设备上的，不是本机独占操作
+  const cloudNote = cloudOn() ? '云端同步已开启，其他设备上的记录也会一起清空。' : '';
+  confirmModal('清空记录', `将清除所有练习历史和错题本，练习集不受影响。${cloudNote}确定继续吗？`, '清空', () => {
     history = [];
     wrongBank = emptyWrongBank();
     saveJSON(STORAGE.history, history);
     saveJSON(STORAGE.wrong, wrongBank);
+    cloudRecordsCleared();
     toast('记录已清空', 'success');
     render();
   }, true);
 }
 
 function resetAll() {
-  confirmModal('恢复初始状态', '将删除所有自建练习集、练习科目、上传的资料、练习记录、错题本、考点联动关系和本地设置。确定继续吗？', '重置全部', async () => {
+  const cloudNote = cloudOn() ? '云端同步已开启：这些内容会从云端和其他设备上一起消失。' : '';
+  confirmModal('恢复初始状态', `将删除所有自建练习集、练习科目、上传的资料、练习记录、错题本、考点联动关系和本地设置。${cloudNote}确定继续吗？`, '重置全部', async () => {
+    // 墓碑要在清空之前记：它读的就是这几个全局量，晚一步就什么都记不到了
+    cloudEverythingDeleted();
     Object.values(STORAGE).forEach((k) => { try { localStorage.removeItem(k); } catch {} });
     Object.values(SESSION_KEYS).forEach((k) => { try { localStorage.removeItem(k); } catch {} });
     try {
@@ -8639,6 +8693,9 @@ window.addEventListener('pagehide', () => {
   await applyPlanDeepLink();
   // 刷新（地址栏已经没有联动参数）时把上下文接回来，接住了才重画一次当前页
   if (restorePlanLinkFromStore()) render();
+  // 云端同步最后接上：它要在所有本地数据 sanitise 完、联动入站也落盘之后才开始记账，
+  // 否则开机时这几笔「把老数据修一修再写回去」会被当成本机的新改动白推一次
+  if (typeof initCloudSync === 'function') initCloudSync();
 
   if (bootNotes.length) {
     const notes = [...new Set(bootNotes)];

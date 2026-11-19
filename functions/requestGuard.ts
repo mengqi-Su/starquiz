@@ -11,6 +11,7 @@
 //   3. Origin / Sec-Fetch-Site 同源校验：拦掉「恶意网页借用户已登录的浏览器打我们」。
 //      浏览器一定会带这两个头之一，所以缺失（curl、运维探活）按放行处理，不误伤。
 //   4. 按来源 IP 的令牌桶 + 日额度：让「把这里当免费出题/判题接口刷」不再便宜，超限 429。
+//      出题、判题、同步各自一个桶，一条链路被刷不会把另外两条一起关掉。
 //
 // 关于第 4 点的诚实边界：函数实例是无状态的，计数只活在当前实例的内存里，
 // 冷启动会清零、多实例各算各的。所以这层的目标是把滥用成本抬起来，不是精确计费；
@@ -39,11 +40,11 @@ export class GateRejection extends Error {
 }
 
 /**
- * 两个桶：出题链路和判题链路的成本完全不同，分开设额度，
- * 免得有人狂点「运行代码」把出题的额度一起吃光。
+ * 三个桶：出题链路、判题链路、同步链路各有各的成本，分开设额度，
+ * 免得有人狂点「运行代码」或狂推快照把别的能力一起挤掉。
  * 前端按 code 出文案（走 i18n 词典），这里的中文原文只是兜底。
  */
-export type RateBucket = 'ai' | 'judge';
+export type RateBucket = 'ai' | 'judge' | 'sync';
 
 // 绝对天花板：就算某个路由忘了传自己的上限，也不会放开整个函数收任意大的 body。
 const ABSOLUTE_MAX_BODY = 16 * 1024 * 1024;
@@ -55,6 +56,10 @@ const RATE_LIMITS: Record<RateBucket, { burst: number; refillPerMinute: number; 
   ai: { burst: 120, refillPerMinute: 60, perDay: 4000 },
   // 判题每次都在下游真跑一段用户代码，比一次模型调用贵得多，收得更紧。
   judge: { burst: 30, refillPerMinute: 20, perDay: 600 },
+  // 同步是最长的一条：开页拉一次，之后每改一笔防抖推一次。前端把推送压到最快 5 秒一次，
+  // 所以每分钟 20 次的补充速度正常客户端用不完；日额度按整个出口 IP 算，
+  // 一间机房共用一条网线的量也得留够。
+  sync: { burst: 60, refillPerMinute: 20, perDay: 8000 },
 };
 
 const MAX_TRACKED_KEYS = 4000;

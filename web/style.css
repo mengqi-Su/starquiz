@@ -5169,3 +5169,40 @@ html[lang="en"] .ai-count-value small { margin-left: 5px; }
 }
 .modal-wizard .form-input { min-height: 42px; }
 
+
+/* ===== 云端同步（设置页） =====
+   工作空间码是这节的主角：纸灰底 + 墨黑等宽字 + 可断行，手机上也不会溢出一屏。
+   刻意不做深色块——和站内其余卡片同一套纸感，只有状态徽章用克制语义色。 */
+.cloud-code {
+  display: inline-block;
+  margin: 6px 0 2px;
+  padding: 10px 14px;
+  background: var(--paper-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  word-break: break-all;
+  line-height: 1.6;
+  user-select: all;
+}
+.cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.cloud-hint {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+}
+@media (max-width: 720px) {
+  .cloud-actions { justify-content: flex-start; }
+  .cloud-actions .btn { flex: 1 1 auto; }
+  .cloud-code { font-size: 13px; letter-spacing: 0.04em; }
+}

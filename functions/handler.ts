@@ -4,16 +4,27 @@
 //   POST /judge/run     编程题代码运行（Judge0 代理）
 //   POST /ai/start      学习资料 -> 出题批次清单（纯函数规划，不保存任务状态）
 //   POST /ai/generate   批次序号 -> 该批次题目（同步补全）
+//   POST /sync/pull     按工作空间码取一份云端快照（见 sync.ts）
+//   POST /sync/push     按版本号换一份云端快照；版本对不上就 409，绝不静默覆盖
 // 站点网关在 60 秒断开单个请求，而上游是同步返回的：所以一次请求只出一小批
 // （不超过十余道题），批次由浏览器并发编排。
 // API Key 只存在于函数环境，绝不进入浏览器、提示词或日志。
 // 每个 POST 先过 requestGuard.ts 这道安检：同源校验、JSON Content-Type、按字节封顶的
-// 流式 body、按来源 IP 的令牌桶（出题与判题各一桶）。/health 例外——它是运维探活
-// 和发布后只读核对的入口。
+// 流式 body、按来源 IP 的令牌桶（出题、判题、同步各一桶，互不牵连）。/health 例外——
+// 它是运维探活和发布后只读核对的入口。
+// 数据库客户端不在这里建：入口文件（index.ts）每次请求注入，本地回归才能用假客户端
+// 跑同一段路由，也不必真的连上一个数据库。
 // ========================================
 
 import { completeJson, deepseekConfigured, LlmError } from './deepseek.ts';
 import { asRejection, checkAccess, readJsonBody } from './requestGuard.ts';
+import { handleSync } from './sync.ts';
+import type { WorkspaceStore } from './database.ts';
+
+/** 运行时注入的依赖；缺任何一项都只是「这个能力没启用」，不影响别的路由。 */
+export type HandlerDeps = {
+  workspaces?: WorkspaceStore | null;
+};
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -1016,7 +1027,7 @@ async function handleAIGenerate(req: Request): Promise<Response> {
 // 供本地测试直接调用的纯函数（生产路径不依赖这些导出）
 export { buildExamPrompt, buildPrompt, examQuestionStarts, extractJson, focusTopicFrom, isNearDuplicate, normalizeForDedupe, planSyncJobs, sanitizeSet, splitExamChunksByQuestions, splitNoteChunks };
 
-export async function handler(req: Request): Promise<Response> {
+export async function handler(req: Request, deps?: HandlerDeps): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
 
@@ -1027,12 +1038,20 @@ export async function handler(req: Request): Promise<Response> {
         ok: true,
         service: 'starquiz',
         judge: { configured: judge0Config().configured },
-        ai: { configured: deepseekConfigured() }
+        ai: { configured: deepseekConfigured() },
+        sync: { configured: Boolean(deps?.workspaces) }
       });
     }
 
     if (req.method !== 'POST') {
       return fail('method_not_allowed', '仅支持 POST 请求', 405);
+    }
+
+    // 同步走自己那条路：同一道来源校验，但换一个额度桶——
+    // 自动同步是「每改一次推一把」，把出题的额度吃掉的话，正在等结果的用户就被挡在门外了。
+    if (path.endsWith('/sync/pull') || path.endsWith('/sync/push')) {
+      checkAccess(req, 'sync');
+      return await handleSync(path, req, deps?.workspaces ?? null, readJsonBody);
     }
 
     // 安检只在这里判一次：判题和出题各有各的额度，来源校验两者相同。

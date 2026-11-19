@@ -298,6 +298,72 @@ const EN = Object.assign({
   '返回备考规划 ↗': 'Back to Exam Plan AI ↗',
   '带回备考规划 ↗': 'Send this result back ↗',
 
+  /* 云端同步：一个工作空间码 = 一份学习数据。文案里「码」统一说 code，不写成 key/token，
+     免得用户去猜这是不是密码。 */
+  '云端同步': 'Cloud sync',
+  '在手机和电脑之间同步学习数据': 'Sync your study data between phone and computer',
+  '生成一串工作空间码，在另一台设备输入同一串码：练习集与题目、资料的提取文字、作答记录、错题本和练习科目都会跟着走。不用注册账号，原始文件也不上传——上传的 PDF/Word 仍留在各自设备上。':
+    'Generate a workspace code, then enter the same code on another device: question sets, extracted material text, practice history, your mistake bank and subjects all follow you. No account needed, and the files themselves stay on each device.',
+  '同步内容在云端是明文保存的：拿到这串码就等于拿到这份数据，请不要把它发到公开的地方。':
+    'The synced data is stored as plain JSON in the cloud — anyone with this code can read it, so do not post it anywhere public.',
+  '生成工作空间码': 'Generate workspace code',
+  '输入已有码': 'Enter an existing code',
+  '工作空间码': 'Workspace code',
+  '立即同步': 'Sync now',
+  '同步状态': 'Sync status',
+  '就绪': 'Ready',
+  '换一串码 / 停用这台设备': 'Change code / disconnect this device',
+  '输入另一串码会切到另一个空间；停用只影响本机，云端和其他设备的数据不会被删。':
+    'Another code switches to a different workspace. Disconnecting only affects this device — cloud and other devices keep their data.',
+  '换个码': 'Change code',
+  '在另一台设备输入同一串码即可接上。同步会把两端的改动并成一份，删除也会传播：一台设备上删掉的练习集，另一台下次同步后同样会消失。':
+    'Enter the same code on another device to connect. Sync merges both sides into one copy, and deletions propagate: a set deleted on one device is gone from the other after the next sync.',
+  '输入工作空间码': 'Enter a workspace code',
+  '在另一台设备的「设置 → 云端同步」里能看到那串码。空格、横线、大小写都会被忽略。':
+    'You can find the code under Settings → Cloud sync on your other device. Spaces, dashes and capitalisation are ignored.',
+  '24 位字母数字': '24 letters and digits',
+  '这台设备已有的数据会和云端那一份合并，不会互相覆盖。':
+    'Data already on this device is merged with the cloud copy instead of overwriting it.',
+  '开始同步': 'Start syncing',
+  '这个空间的工作空间码': 'This workspace code',
+  '在手机上打开同一个站点，进入「设置 → 云端同步 → 输入已有码」，把这串码填进去，两台设备就开始同步。这串码就是访问凭证，请别发到公开的地方。':
+    'Open this site on your phone, go to Settings → Cloud sync → Enter an existing code and paste it in — both devices start syncing. The code is the only credential, so keep it out of public places.',
+  '复制这串码': 'Copy this code',
+  // 云端同步那一栏的按钮只有一个词，词典里得单独有条目，否则英文界面会漏出中文
+  '复制': 'Copy',
+  '停用': 'Disconnect',
+  '停用这台设备的同步': 'Disconnect this device',
+  '本机数据不会删除，只是不再和云端收发。云端那份和其他设备上的数据都还在。工作空间码请自己记下，以后重新输入就能接上。确定停用吗？':
+    'Nothing on this device is deleted — it just stops sending and receiving. The cloud copy and your other devices are untouched, and re-entering the code reconnects later. Disconnect?',
+  '已生成工作空间码，请在另一台设备输入同一串码': 'Workspace code created — enter the same code on your other device',
+  '已连上这个工作空间，正在合并数据': 'Connected to this workspace, merging data now',
+  '工作空间码已复制': 'Workspace code copied',
+  '请手动复制': 'Copy it manually',
+  '已停用这台设备的云端同步': 'Cloud sync disconnected on this device',
+  '还没有工作空间码': 'No workspace code yet',
+  '上一次同步还没结束': 'The previous sync is still running',
+  '正在作答中，交卷后再同步': 'A session is in progress — sync again after you submit',
+  '已同步': 'Synced',
+  '云端和本机已经是同一份数据': 'Cloud and this device already hold the same data',
+  '云端正在被另一台设备写入，稍后会再试一次': 'Another device is writing to the cloud; retrying shortly',
+  '工作空间码应该是 16 到 40 位字母或数字，请检查有没有漏字或打错':
+    'A workspace code is 16–40 letters or digits — check for a missing or mistyped character',
+  '网络连接中断，这次同步没有完成': 'Connection dropped, this sync did not finish',
+  '同步请求超时，稍后会自动重试': 'The sync request timed out; it will retry automatically',
+  '正在同步…': 'Syncing…',
+  '本机有改动待上传': 'Local changes waiting to upload',
+  '还没有同步成功过': 'No successful sync yet',
+  '同步中': 'Syncing',
+  '待上传': 'To upload',
+  '已开启': 'On',
+  '本地存储空间不足，云端数据没能并进来': 'Local storage is full, so the cloud data could not be merged in',
+  '云端同步还没在这个站点启用。': 'Cloud sync is not enabled on this site yet.',
+  '云端同步暂时不可用，请稍后再试。': 'Cloud sync is unavailable right now; try again shortly.',
+  '云端已有更新的版本，正在合并。': 'The cloud has a newer version; merging it in.',
+  '这个工作空间码刚刚被占用了，请重新同步。': 'This workspace code was just taken; please sync again.',
+  '这个工作空间码还没有数据，请先在另一台设备上点「立即同步」。':
+    'This workspace code has no data yet — press Sync now on the other device first.',
+
   /* 新增练习科目向导 */
   '练习科目名称': 'Practice subject name',
   '下一步：上传资料': 'Next: upload materials',
@@ -732,6 +798,28 @@ const LIMIT_LABEL = {
 };
 
 const EN_PATTERNS = [
+  /* 云端同步：状态行、带数字的容量与跳过份数、以及插入到确认框中间的「会传到别的设备」那句 */
+  // 「上次同步 3 分钟前」的后半截是相对时间，要再翻一次，否则英文界面里只剩中文尾巴
+  [/^上次同步 (.+)$/, (m) => `Last synced ${lookup(m[1]) || m[1]}`],
+  [/^刚刚$/, 'just now'],
+  [/^(\d+) 分钟前$/, (m) => `${m[1]} min ago`],
+  [/^(\d+) 小时前$/, (m) => `${m[1]} hr ago`],
+  [/^(\d+) 个练习集 · (\d+) 条记录 · (\d+) 份资料$/,
+    (m) => `${pl(m[1], 'question set', 'question sets')} · ${pl(m[2], 'record', 'records')} · ${pl(m[3], 'material', 'materials')}`],
+  [/^已同步，但云端放不下 (\d+) 份较大的资料$/, (m) => `Synced, but ${pl(m[1], 'large material', 'large materials')} did not fit in the cloud`],
+  [/^云端放不下，已跳过 (\d+) 份较大的资料$/, (m) => `Too large for the cloud — ${pl(m[1], 'material', 'materials')} skipped`],
+  [/^本机数据超过云端 (\d+) MB 上限，请先删掉一些资料或练习集$/,
+    (m) => `This device is over the ${m[1]} MB cloud limit — remove some materials or question sets first`],
+  [/^同步请求失败（HTTP (\d+)）$/, (m) => `Sync request failed (HTTP ${m[1]})`],
+  [/^同步数据里 (\w+) 超出上限（(\d+) 条）。$/, (m) => `The "${m[1]}" list in this sync is over the ${m[2]} item limit.`],
+  [/^删除记录超出上限（(\d+) 条）。$/, (m) => `Too many deletions recorded (limit ${m[1]}).`],
+  [/^同步数据里的考点联动超出上限（(\d+) 条）。$/, (m) => `Too many topic links in this sync (limit ${m[1]}).`],
+  [/^同步数据过大（上限 (\d+) MB）。$/, (m) => `This sync is too large (${m[1]} MB limit).`],
+  [/^将清除所有练习历史和错题本，练习集不受影响。(云端同步已开启，其他设备上的记录也会一起清空。)?确定继续吗？$/,
+    (m) => `This clears all practice history and the mistake bank; question sets are kept.${m[1] ? ' Cloud sync is on, so records on your other devices are cleared too.' : ''} Continue?`],
+  [/^将删除所有自建练习集、练习科目、上传的资料、练习记录、错题本、考点联动关系和本地设置。(云端同步已开启：这些内容会从云端和其他设备上一起消失。)?确定继续吗？$/,
+    (m) => `This deletes every custom set, subject, uploaded material, practice record, mistake and topic link, plus local settings.${m[1] ? ' Cloud sync is on, so they disappear from the cloud and your other devices too.' : ''} Continue?`],
+
   /* 科目页头的「每日目标 20 题」：标签与取值是两个节点，这里只翻取值 */
   [/^(\d+) 题$/, (m) => pl(m[1], 'question', 'questions')],
   /* 错题本 v2：复习节奏、组卷预览、收纳计数（带数字，放在短模式之前） */
