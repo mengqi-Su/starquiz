@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 // 函数按 Deno 运行时写；本机用 node 的类型剥离跑同一段代码，只需要一个 env 读取垫片。
 globalThis.Deno = { env: { get: (name) => process.env[name] ?? '' } };
 
-const { handler } = await import('../functions/handler.ts');
+const { handler, examSplitPieces, examQuestionStarts, planSyncJobs } = await import('../functions/handler.ts');
 
 const base = 'https://example.com/functions/v1/app';
 const jsonType = { 'Content-Type': 'application/json' };
@@ -117,5 +117,29 @@ assert.equal(wrongMethod.status, 405);
 const unknownRoute = await gate('/ai/nope', jsonType, '{}');
 assert.equal(unknownRoute.status, 404, JSON.stringify(unknownRoute.data));
 console.log('  ok  非 POST / 未知路由都有明确响应');
+
+/* 长度截断之后的二次切分（P4）：块数由这块材料自己决定，但必须真的切小了才算「改用更小的批次」；
+   切出来的块合起来还得覆盖原来的全部题号——切丢了题，补跑就变成了漏题。 */
+const longPaper = `一、选择题\n${Array.from({ length: 12 }, (_, i) => (
+  `${i + 1}. 第 ${i + 1} 题题干：${'这是一道需要读完整段材料才能作答的长题干，'.repeat(40)}\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n答案：甲\n解析：${'解析内容。'.repeat(30)}\n`
+)).join('\n')}`;
+const paperStarts = examQuestionStarts(longPaper).length;
+const halved = examSplitPieces(longPaper);
+assert.ok(halved.length >= 2, `长卷二等分至少要切出 2 块，实际 ${halved.length}`);
+assert.equal(halved.reduce((n, piece) => n + examQuestionStarts(piece).length, 0), paperStarts,
+  '二次切分不能丢题号');
+console.log(`  ok  补跑切分：${paperStarts} 道题的一块切成 ${halved.length} 小批，题号一块不丢`);
+
+const tinyChunk = '1. 只有一道题，题干很短\nA. 甲\nB. 乙\n答案：甲';
+assert.equal(examSplitPieces(tinyChunk).length, 0, '不足两道题不该假装切得开');
+console.log('  ok  补跑切分：切不出第二刀时如实返回切不开');
+
+// 批次要把自己的原文留着：只有提示词的话，补跑时无从再切一刀
+const examPlan = planSyncJobs({ mode: 'exam', material: longPaper, jobIndex: 0 });
+assert.ok(examPlan.jobs.length >= 1, '整卷至少要排出一批');
+assert.ok(examPlan.jobs.every((job) => typeof job.chunk === 'string' && job.chunk.length > 0),
+  '每个批次都要带上它那段原文');
+assert.ok(longPaper.includes(examPlan.jobs[0].chunk), '批次的原文必须真来自这份资料');
+console.log(`  ok  批次计划：${examPlan.jobs.length} 批各自带着自己的原文`);
 
 console.log('\nstarquiz function smoke checks passed');

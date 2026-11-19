@@ -6473,6 +6473,18 @@ function renderQuality(set) {
   </div>`;
 }
 
+/* 缺段点名：过去某一批失败只把消息塞进 failures，整次没全灭就当没事发生，
+   结果页照样写「整理完成」，题目比卷子少也没人解释是哪几段没回来。 */
+function aiMissingPartsHTML(missing, total) {
+  const names = missing.map((part) => part.label || `第 ${part.index + 1} 批`).join('、');
+  return `<div class="ai-quality-line warn" style="margin-top:10px">
+    <span class="ai-quality-dot"></span>
+    <span>${total} 批里有 ${missing.length} 批没整理成功：${esc(names)}
+      <span class="uq-inline"><button type="button" class="uq-btn" onclick="retryFailedAIParts()">只补这 ${missing.length} 批</button></span>
+    </span>
+  </div>`;
+}
+
 let aiPieces = [];
 let aiSeq = 0;
 let aiParseBusy = false;
@@ -6485,6 +6497,9 @@ let aiSubjectId = null;
 // 保存位置：existing = 已有练习科目，new = 当场新建；aiFocus = 是否只围绕一个考点出题
 let aiDest = 'existing';
 let aiFocus = false;
+/* 本轮的段清单 + 结果页的渲染入口：结果页要说清「哪几段没成功」，「只补这几段」也照这份清单重发。
+   函数不保存任务状态——同一份请求体加序号就能取回那一段，所以浏览器留这一份就够了。 */
+let aiRunContext = null;
 
 // 出题只有一条通道：/ai/start 拿批次清单，浏览器按批次并发调 /ai/generate。
 // 网关约 60 秒掐断单个请求，所以一次请求只出一小批，整份资料由批次覆盖。
@@ -6599,8 +6614,11 @@ async function mapLimit(items, limit, worker) {
 
 // 同步批次：请求体与 /ai/start 完全一致，只多一个 jobIndex，
 // 函数用同样的纯函数还原出这一批的提示词，生成后直接返回题目。
-async function requestAISyncJob(payload, jobIndex, signal) {
-  const body = JSON.stringify({ ...payload, jobIndex });
+// splitIndex 是给「长度截断后切小重跑」用的第二层序号：函数把那一块的原文再切一刀，
+// 到底切成几块由函数说了算，块数随响应回来（split.total）。
+async function requestAISyncJob(payload, jobIndex, signal, splitIndex) {
+  const extra = Number.isFinite(splitIndex) && splitIndex >= 0 ? { splitIndex: Math.round(splitIndex) } : {};
+  const body = JSON.stringify({ ...payload, jobIndex, ...extra });
   let lastMessage = '';
   for (let attempt = 0; attempt <= AI_SYNC_RETRY_DELAYS.length; attempt++) {
     if (attempt) await new Promise((resolve) => setTimeout(resolve, AI_SYNC_RETRY_DELAYS[attempt - 1]));
@@ -6620,13 +6638,63 @@ async function requestAISyncJob(payload, jobIndex, signal) {
       continue;
     }
     if (res.ok && data && data.ok && data.set) return data;
-    // 一批失败多半是这一批太大或上游抖动：换个批次大小重跑没有意义，试两次就放弃这一批。
+    // 一批失败多半是上游抖动：换个批次大小重跑没有意义，试两次就放弃这一批。
     // 闸门的限流与上传超时是「等一下就能过」，这两类才值得把这 800ms / 2500ms 花掉。
     lastMessage = aiErrorText(res ? res.status : 0, data);
     const code = gateCode(data);
-    if (code && !GATE_TRANSIENT.includes(code)) throw new Error(lastMessage);
+    if (code && !GATE_TRANSIENT.includes(code)) {
+      // 错误码要留着：长度截断是唯一值得把这一块切小再跑一次的情况
+      const error = new Error(lastMessage);
+      error.code = code;
+      throw error;
+    }
   }
   throw new Error(lastMessage || '这一批没有生成成功');
+}
+
+/* 一批到手。只有一种失败值得就地重来：函数说「输出被长度上限截断」——
+   这说明这一块的题太多、不是网络不好，重发一遍还是截断，切小重跑才有用。
+   切成几块由函数按题号边界决定，浏览器照着 split.total 取齐，再拼回这一段。 */
+async function fetchAIPart(payload, part, signal) {
+  part.error = '';
+  try {
+    const data = await requestAISyncJob(payload, part.index, signal);
+    if (data && data.set) { part.set = normalizeSet(data.set); return; }
+    part.error = '这一批没有返回题目';
+    return;
+  } catch (error) {
+    if (error && error.name === 'AbortError') throw error;
+    if (part.group !== 'exam' || error.code !== 'ai_output_capped') {
+      part.error = (error && error.message) || '这一批没有生成成功';
+      return;
+    }
+  }
+
+  const pieces = [];
+  let total = 1;
+  for (let index = 0; index < 8; index++) {
+    let data = null;
+    try {
+      data = await requestAISyncJob(payload, part.index, signal, index);
+    } catch (error) {
+      if (error && error.name === 'AbortError') throw error;
+      part.error = (error && error.message) || '这一批没有生成成功';
+      return;
+    }
+    total = Number(data && data.split && data.split.total) || 1;
+    if (data && data.set) pieces.push(normalizeSet(data.set));
+    if (index + 1 >= total) break;
+  }
+  // 少拿了一块就不能只留一半：半张卷子入库比这一段没回来更难查
+  if (pieces.length !== total) {
+    part.error = '这一批切小后仍有批次没有返回';
+    return;
+  }
+  try {
+    part.set = mergeGeneratedSets(pieces);
+  } catch (error) {
+    part.error = (error && error.message) || '这一批没有生成成功';
+  }
 }
 
 function updateAIGenerating(run, count, startedAt, doneParts = 0, totalParts = 1, mode = aiMode, parts = []) {
@@ -6638,11 +6706,11 @@ function updateAIGenerating(run, count, startedAt, doneParts = 0, totalParts = 1
     const examParts = parts.filter((part) => part.group === 'exam');
     const bits = [];
     if (noteParts.length) bits.push(`笔记出题 ${noteParts.filter((part) => part.set).length}/${noteParts.length}`);
-    if (examParts.length) bits.push(`真题整理 ${examParts.filter((part) => part.set).length}/${examParts.length} 段`);
+    if (examParts.length) bits.push(`真题整理 ${examParts.filter((part) => part.set).length}/${examParts.length} 批`);
     sub.textContent = `${bits.join(' · ')} · 已用时 ${seconds} 秒`;
   } else if (mode === 'exam') {
     sub.textContent = totalParts > 1
-      ? `分 ${totalParts} 段并行整理 · 已完成 ${doneParts}/${totalParts} 段 · 已用时 ${seconds} 秒`
+      ? `分 ${totalParts} 批并行整理 · 已完成 ${doneParts}/${totalParts} 批 · 已用时 ${seconds} 秒`
       : `整理全部真题 · 已用时 ${seconds} 秒`;
   } else {
     sub.textContent = totalParts > 1
@@ -6677,14 +6745,22 @@ function aiFileKind(piece) {
   return piece && piece.kind === 'exam' ? 'exam' : 'note';
 }
 
-// 自动判断文件类型：题号 + 选项行，或文件名/开头出现试卷类关键词
+/* 自动判断文件类型：判成「真题」才会走原样整理（一道都不能少），判成「笔记」走的是
+   「生成 N 道」那条提示词，N 由题量滑块封顶 40——一份 60 题的卷子一旦被判成笔记，
+   就只剩 8 道，而且题还不是原题。原来这里只有「题号 ≥3 且 选项行 ≥3」一条硬路，
+   纯简答、论述、填空的整卷没有 A/B/C/D，全部掉进笔记。
+   现在认三类题目痕迹：题号 + 选项同时出现、正文里有 ≥3 处「（10分）」这类分值标注（笔记不写分值）、
+   或题号够密且带选项；再留卷头字样这条老路。判错不必认，文件名那颗 chip 能单点改，上面还有总开关。 */
 function aiGuessFileKind(text, name) {
   const s = String(text || '');
   const numbered = aiEstimateQuestions(s);
   const optionLines = (s.match(/(?:^|\n)\s*[A-DＡ-Ｄ][.、．)）]\s*\S/g) || []).length;
+  const scoreMarks = (s.match(/[（(]\s*\d{1,3}\s*分\s*[）)]/g) || []).length;
   const head = `${name || ''}\n${s.slice(0, 800)}`;
   const titleHit = /(试卷|真题|试题|模拟卷|模拟题|习题集|考试|期末|期中|答题卡|参考答案)/.test(head);
   if (numbered >= 3 && optionLines >= 3) return 'exam';
+  if (scoreMarks >= 3) return 'exam';
+  if (numbered >= 8 && optionLines >= 2) return 'exam';
   if (titleHit && (numbered >= 2 || optionLines >= 2)) return 'exam';
   return 'note';
 }
@@ -7198,7 +7274,8 @@ function openAIModal(subjectId, materialIds) {
             </button>
           </div>
           <div class="ai-group-summary" id="aiGroupSummary" hidden></div>
-          <button type="button" class="ai-mode-hint" id="aiModeHint" hidden onclick="setAIMode('exam')">检测到试卷格式，点这里改为原样整理，题目全部保留 →</button>
+          <!-- 文案由 refreshAIState 现写（要带识别到的题数），这里不留第二份句子 -->
+          <button type="button" class="ai-mode-hint" id="aiModeHint" hidden onclick="setAIMode('exam')"></button>
 
           <div class="ai-focus-card" id="aiFocusCard">
             <label class="ai-focus-toggle">
@@ -7458,15 +7535,32 @@ function onAICountInput() {
   if (valueEl) valueEl.innerHTML = `${range.value}<small>题</small>`;
 }
 
+/* 「原样整理真题 / 根据资料出题」过去只写 aiMode，而 aiMode 只管粘贴文字的分类：
+   上传了文件时按钮点亮着，本轮走的却还是文件自己那份判定，一份 60 题的卷子照样只出 8 道。
+   现在这颗开关管本轮全部资料——有文件就一次性改所有文件的类型标签，粘贴那一栏跟着一起改；
+   要混着来（这份按真题、那份按笔记）就在文件名那颗 chip 上单点。 */
 function setAIMode(mode) {
   aiMode = mode === 'exam' ? 'exam' : 'generate';
   if (aiMode === 'exam') aiFocus = false;
+  const pasteSelect = document.getElementById('aiPasteKind');
+  if (pasteSelect) pasteSelect.value = aiMode === 'exam' ? 'exam' : 'note';
+  if (aiPieces.some((piece) => piece.status === 'ok' && piece.text)) {
+    setAllAIFileKinds(aiMode === 'exam' ? 'exam' : 'note');
+  }
+  refreshAIState();
+}
+
+/* 开关的高亮以本轮实际分类为准：判成了真题就说真题，不由一个管不着文件的变量说了算。
+   混着来（这份按真题、那份按笔记）时两边都不点亮——硬选一边等于谎报本轮要干什么，
+   到底是几份笔记几份真题，写在开关下面那排标签上。 */
+function syncModeButtons() {
+  const groups = collectAIGroups();
+  const active = groups.mixed ? '' : (groups.hasExams ? 'exam' : 'generate');
   document.querySelectorAll('.ai-mode-btn[data-mode]').forEach((b) => {
-    const on = b.dataset.mode === aiMode;
+    const on = b.dataset.mode === active;
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
-  refreshAIState();
 }
 
 function refreshAIState() {
@@ -7484,8 +7578,9 @@ function refreshAIState() {
     && (!hasNotes || noteChars >= 50)
     && (!hasExams || examChars >= 50);
 
-  const modeGroup = document.getElementById('aiModeGroup');
-  if (modeGroup) modeGroup.hidden = hasFiles;
+  /* 这颗开关过去在有文件时整组藏起来，理由是它管不着文件——现在它管得着了，就常驻。
+     高亮跟着本轮实际分类走，改分类的三条路（开关、文件名上的标签、单点切换）都汇到这里刷新。 */
+  syncModeButtons();
   const pasteKindWrap = document.getElementById('aiPasteKindWrap');
   if (pasteKindWrap) pasteKindWrap.hidden = !hasFiles;
 
@@ -7585,11 +7680,9 @@ function refreshAIState() {
       const bits = [];
       if (hasNotes) bits.push(`<span class="ai-group-pill note">笔记 ${groups.noteDocs.length} 份 · 生成新题</span>`);
       if (hasExams) bits.push(`<span class="ai-group-pill exam">真题 ${groups.examDocs.length} 份 · 原样保留</span>`);
-      summary.innerHTML = `<div class="ai-group-pills">${bits.join('')}</div>
-        <div class="ai-group-actions">
-          <button type="button" onclick="setAllAIFileKinds('note')">全部按笔记</button>
-          <button type="button" onclick="setAllAIFileKinds('exam')">全部按真题</button>
-        </div>`;
+      // 原来这里还挂着「全部按笔记 / 全部按真题」两颗按钮——上面那颗开关干的就是这件事，
+      // 一处一个动作；要单改某一份，点文件名上那个标签
+      summary.innerHTML = `<div class="ai-group-pills">${bits.join('')}</div>`;
     }
   }
 
@@ -7597,8 +7690,11 @@ function refreshAIState() {
   if (modeHint) {
     const pasteText = `${groups.noteText}\n${groups.examText}`;
     const optionLines = (pasteText.match(/(?:^|\n)\s*[A-DＡ-Ｄ][.、．)）]\s*/g) || []).length;
-    modeHint.hidden = hasFiles || aiMode === 'exam' || !ready
-      || aiEstimateQuestions(pasteText) < 5 || optionLines < 3;
+    const detected = aiEstimateQuestions(pasteText);
+    // 条件是「本轮像一张卷子，但本轮没走原样整理」——过去用 hasFiles 直接闭嘴，
+    // 判成笔记的整卷正好是最需要这句话的时候，却恰恰不说。数字用和上面同一把尺子量的题号数
+    modeHint.textContent = `检测到约 ${detected} 道题，点这里改为原样整理，题目全部保留 →`;
+    modeHint.hidden = hasExams || !ready || detected < 5 || optionLines < 3;
   }
 
   const preview = document.getElementById('aiPreview');
@@ -8270,6 +8366,7 @@ async function generateQuestions() {
   const focusTopic = wantFocus ? cleanFocusText(aiFocusText()) : '';
 
   state.genPreview = null;
+  aiRunContext = null;
   aiStartBreach = { sig: '', line: '' };
   aiStep = 3;
   const rail = document.getElementById('aiRail');
@@ -8348,49 +8445,54 @@ async function generateQuestions() {
 
     // 3 路并发把每批题目拉回来。某一批失败只少这一批的题，
     // 其余批次照常入库，比整次生成失败重来划算。
-    const failures = [];
+    // 错记在段上而不是攒成一条消息：结果页要点名是哪几批没回来，补齐也只发那几批
     await mapLimit(parts, AI_SYNC_CONCURRENCY, async (part) => {
       try {
-        const data = await requestAISyncJob(payload, part.index, controller.signal);
-        if (data && data.set) part.set = normalizeSet(data.set);
-      } catch (error) {
-        if (error && error.name === 'AbortError') throw error;
-        failures.push((error && error.message) || '这一批没有生成成功');
+        await fetchAIPart(payload, part, controller.signal);
+      } finally {
+        updateAIGenerating(run, count, startedAt, parts.filter((item) => item.set).length, totalParts, runMode, parts);
       }
-      updateAIGenerating(run, count, startedAt, parts.filter((item) => item.set).length, totalParts, runMode, parts);
     });
     if (!parts.some((part) => part.set)) {
-      throw new Error(failures[0] || 'AI 没有返回题目，请重试');
+      throw new Error((parts.find((part) => part.error) || {}).error || 'AI 没有返回题目，请重试');
     }
-    const set = mergeDoneParts();
-    state.genPreview = set;
 
-    const examQuestions = parts.filter((part) => part.group === 'exam' && part.set)
-      .reduce((n, part) => n + part.set.questions.length, 0);
-    const noteQuestions = parts.filter((part) => part.group === 'note' && part.set)
-      .reduce((n, part) => n + part.set.questions.length, 0);
-    const sourceNote = runMode === 'batch'
-      ? `（真题原文 ${examQuestions} · 笔记生成 ${noteQuestions}）`
-      : (runMode === 'exam' ? '（全部来自原文）' : '');
+    /* 结果页只有一个渲染口：第一次显示和补完缺段之后重画走同一份，
+       不然两套拼法迟早算出两个题目数。 */
+    const showResult = () => {
+      const set = mergeDoneParts();
+      state.genPreview = set;
+      const missing = parts.filter((part) => part.error && !part.set);
 
-    if (run) {
-      run.hidden = false;
-      run.innerHTML = `
-        <div class="ai-generate-area" style="margin-bottom:0">
-          <h3>${runMode === 'generate' ? '生成成功' : '整理完成'}</h3>
-          <p data-no-i18n>${esc(set.name)}</p>
-        </div>
-        <div class="text-sm" style="line-height:1.8">
-          <div>题目数：<b>${set.questions.length}</b>${sourceNote}</div>
-          <div>知识点：<b>${set.knowledgePoints.length}</b></div>
-          ${renderFocusAttribution(set, focusLink)}
-          <div style="margin-top:6px">题型：${Object.entries(set.questions.reduce((m, q) => (m[q.type] = (m[q.type] || 0) + 1, m), {})).map(([t, n]) => `<span class="badge ${TYPE_CLASS[t] || 'badge-muted'}">${TYPE_LABEL[t] || t} × ${n}</span>`).join(' ')}</div>
-        </div>
-        ${renderQuality(set)}`;
-    }
-    if (footer) footer.innerHTML = `
-      <button class="btn btn-secondary" onclick="closeModal()">放弃</button>
-      <button class="btn btn-primary" onclick="importGenerated()">保存练习集</button>`;
+      const examQuestions = parts.filter((part) => part.group === 'exam' && part.set)
+        .reduce((n, part) => n + part.set.questions.length, 0);
+      const noteQuestions = parts.filter((part) => part.group === 'note' && part.set)
+        .reduce((n, part) => n + part.set.questions.length, 0);
+      const sourceNote = runMode === 'batch'
+        ? `（真题原文 ${examQuestions} · 笔记生成 ${noteQuestions}）`
+        : (runMode === 'exam' ? '（全部来自原文）' : '');
+
+      if (run) {
+        run.hidden = false;
+        run.innerHTML = `
+          <div class="ai-generate-area" style="margin-bottom:0">
+            <h3>${missing.length ? '部分完成' : (runMode === 'generate' ? '生成成功' : '整理完成')}</h3>
+            <p data-no-i18n>${esc(set.name)}</p>
+          </div>
+          <div class="text-sm" style="line-height:1.8">
+            <div>题目数：<b>${set.questions.length}</b>${sourceNote}</div>
+            <div>知识点：<b>${set.knowledgePoints.length}</b></div>
+            ${renderFocusAttribution(set, focusLink)}
+            <div style="margin-top:6px">题型：${Object.entries(set.questions.reduce((m, q) => (m[q.type] = (m[q.type] || 0) + 1, m), {})).map(([t, n]) => `<span class="badge ${TYPE_CLASS[t] || 'badge-muted'}">${TYPE_LABEL[t] || t} × ${n}</span>`).join(' ')}</div>
+          </div>
+          ${renderQuality(set)}${missing.length ? aiMissingPartsHTML(missing, parts.length) : ''}`;
+      }
+      if (footer) footer.innerHTML = `
+        <button class="btn btn-secondary" onclick="closeModal()">放弃</button>
+        <button class="btn btn-primary" onclick="importGenerated()">保存练习集</button>`;
+    };
+    aiRunContext = { payload, parts, show: showResult };
+    showResult();
   } catch (e) {
     const message = e && e.name === 'AbortError'
       ? (runMode === 'generate' ? '生成超时了，请稍后重试，或减少题量、缩短资料' : '整理超时了，请拆分资料后重试')
@@ -8402,6 +8504,8 @@ async function generateQuestions() {
     }
     if (run) run.hidden = true;
     if (form) form.hidden = false;
+    // 整次都没成：没有「剩下的那几批」可补，缺段动作只在至少有一批到手时才存在
+    aiRunContext = null;
     if (errBox) {
       errBox.hidden = false;
       const previewHint = message.includes(OFFICIAL_SITE_URL)
@@ -8421,6 +8525,49 @@ async function generateQuestions() {
   }
 }
 
+/* 只补没成功的那几批。整次重跑会把已经到手的题再烧一遍，也会把同一份资料多读一遍，
+   而函数不存任务状态——请求体一字不改、换回那个序号，取回的就是缺的那一批。 */
+async function retryFailedAIParts() {
+  const ctx = aiRunContext;
+  const run = document.getElementById('aiRunWrap');
+  const footer = document.getElementById('aiModalFooter');
+  if (!ctx || !run || !state.genPreview) return;
+  const missing = ctx.parts.filter((part) => part.error && !part.set);
+  if (!missing.length) return;
+
+  if (run) {
+    run.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:44px 0;gap:14px">
+      <div class="spinner spinner-lg"></div>
+      <div style="font-size:15px">正在补这 ${missing.length} 批…</div>
+      <div class="text-sm text-muted ai-generating-sub">已备好的 ${ctx.parts.length - missing.length} 批不重跑</div>
+    </div>`;
+  }
+  if (footer) footer.innerHTML = `<button class="btn btn-secondary" disabled>补齐中…</button>`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(),
+    Math.ceil(missing.length / AI_SYNC_CONCURRENCY) * AI_SYNC_BATCH_BUDGET_MS + AI_SYNC_DEADLINE_SLACK_MS);
+  let timedOut = false;
+  try {
+    await mapLimit(missing, AI_SYNC_CONCURRENCY, async (part) => {
+      try {
+        await fetchAIPart(ctx.payload, part, controller.signal);
+      } catch (error) {
+        if (error && error.name === 'AbortError') { timedOut = true; return; }
+        part.error = (error && error.message) || '这一批没有生成成功';
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const still = ctx.parts.filter((part) => part.error && !part.set);
+  ctx.show();
+  if (timedOut) toast('补齐超时了，剩下的批次可以再补一次', 'error', 4500);
+  else if (still.length) toast(`还有 ${still.length} 批没补上`, 'error', 4500);
+  else toast('缺的批次补齐了', 'success');
+}
+
 let genSaving = false;
 
 function importGenerated() {
@@ -8438,6 +8585,7 @@ function importGenerated() {
   const subjectId = state.genPreview.subjectId || 'sub-inbox';
   genSaving = false;
   state.genPreview = null;
+  aiRunContext = null;
   closeModal();
   toast(`练习集已保存到「${(subjectById(subjectId) || INBOX_SUBJECT).name}」`, 'success');
   state.view = 'setDetail';

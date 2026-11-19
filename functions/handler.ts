@@ -50,6 +50,8 @@ async function readBody(req: Request, maxBytes: number): Promise<Record<string, 
 
 // 出题只有一条通道：配了 Key 走同步批次，没配就明确告知未启用，不再退到别的服务
 const AI_NOT_CONFIGURED = 'AI 服务尚未启用，请在站点设置中配置 API Key。';
+// 这块材料连第二刀都切不出来（不足两道题号），再说「已改用更小的批次」就是假话
+const AI_CAPPED_NO_ROOM = '这一批切不出更小的批次，请把这份资料拆成两轮上传。';
 
 /* ---------------- Judge0 ---------------- */
 
@@ -693,6 +695,9 @@ interface SyncJob {
   expected: number;
   prompt: string;
   maxTokens: number;
+  // 这一批对应的原文：长度截断之后要能把同一块再切小重跑，只留提示词就还原不出来了
+  chunk: string;
+  collection: boolean;
 }
 
 interface SyncPlan {
@@ -845,7 +850,9 @@ function noteSyncJobs(material: string, total: number, types: string, codeLangua
       count,
       expected: 0,
       prompt: buildPrompt(chunk, count, types, codeLanguage, focus),
-      maxTokens: syncMaxTokens('note', count)
+      maxTokens: syncMaxTokens('note', count),
+      chunk,
+      collection: false
     };
   });
 }
@@ -870,9 +877,22 @@ function examSyncJobs(material: string, collection: boolean, partOffsetLabel: (n
         multi ? { index: index + 1, total: chunks.length, overlap: index > 0 ? chunks[index - 1].slice(-600) : '' } : undefined,
         collection
       ),
-      maxTokens: syncMaxTokens('exam', expected)
+      maxTokens: syncMaxTokens('exam', expected),
+      chunk,
+      collection
     };
   });
+}
+
+/* 一批真题的输出被长度上限截断（ai_output_capped）时，把这一块的原文按题号边界再切一刀。
+   切出几块由这块材料自己决定（题数、块内字数谁先触顶），函数把块数随响应带回，
+   浏览器照着取齐后拼回这一段——所以「已改用更小的批次重试」这句是事实，不是安抚。
+   只切这一刀，不递归：反复切下去等于替用户决定这份资料该分几轮上传。 */
+function examSplitPieces(chunk: string): string[] {
+  const starts = examQuestionStarts(chunk);
+  if (starts.length < 2) return [];
+  const pieces = splitExamChunksByQuestions(chunk, Math.ceil(starts.length / 2));
+  return pieces.length > 1 ? pieces : [];
 }
 
 // 超长只说差多少、下一步能做什么，和浏览器 gate 上那句是同一口径
@@ -991,9 +1011,29 @@ async function handleAIGenerate(req: Request): Promise<Response> {
   const job = plan.jobs.find((item) => item.index === jobIndex);
   if (!job) return fail('invalid_request', '批次序号超出范围，请重新生成');
 
+  /* 补跑的那一小块：请求体一字不改，多带一个 splitIndex，函数照样用同一份纯函数还原出
+     该跑哪一块。块数由材料决定，响应里的 split.total 是浏览器接下来要取齐的批数。 */
+  const splitRaw = Math.round(Number(body.splitIndex));
+  const wantsSplit = job.group === 'exam' && Number.isFinite(splitRaw) && splitRaw >= 0;
+  let prompt = job.prompt;
+  let maxTokens = job.maxTokens;
+  let split: { index: number; total: number } | null = null;
+  if (wantsSplit) {
+    const pieces = examSplitPieces(job.chunk);
+    if (!pieces.length) return fail('ai_output_capped', AI_CAPPED_NO_ROOM, 502);
+    const at = Math.min(splitRaw, pieces.length - 1);
+    prompt = buildExamPrompt(
+      pieces[at],
+      { index: at + 1, total: pieces.length, overlap: at > 0 ? pieces[at - 1].slice(-600) : '' },
+      job.collection
+    );
+    maxTokens = syncMaxTokens('exam', Math.max(1, examQuestionStarts(pieces[at]).length));
+    split = { index: at, total: pieces.length };
+  }
+
   try {
-    const output = await completeJson(job.prompt, {
-      maxTokens: job.maxTokens,
+    const output = await completeJson(prompt, {
+      maxTokens,
       stage: `sync-${job.group}-${jobIndex}`
     });
     if (output.length > MAX_AI_OUTPUT_CHARS) {
@@ -1003,6 +1043,7 @@ async function handleAIGenerate(req: Request): Promise<Response> {
       ok: true,
       done: true,
       set: sanitizeSet(extractJson(output)),
+      split,
       job: { index: job.index, group: job.group, label: job.label, expected: job.expected }
     });
   } catch (error) {
@@ -1014,7 +1055,7 @@ async function handleAIGenerate(req: Request): Promise<Response> {
 /* ---------------- 路由 ---------------- */
 
 // 供本地测试直接调用的纯函数（生产路径不依赖这些导出）
-export { buildExamPrompt, buildPrompt, examQuestionStarts, extractJson, focusTopicFrom, isNearDuplicate, normalizeForDedupe, planSyncJobs, sanitizeSet, splitExamChunksByQuestions, splitNoteChunks };
+export { buildExamPrompt, buildPrompt, examQuestionStarts, examSplitPieces, extractJson, focusTopicFrom, isNearDuplicate, normalizeForDedupe, planSyncJobs, sanitizeSet, splitExamChunksByQuestions, splitNoteChunks };
 
 export async function handler(req: Request): Promise<Response> {
   const url = new URL(req.url);
